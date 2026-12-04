@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Karaoke Live</title>
+<style>
+:root{--bg:#14101f;--panel:#1f1830;--ink:#f3eefc;--mute:#9a8fb5;--spot:#ffb703;--ok:#5be3a4;--bad:#ff5d73}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(120% 60% at 50% 0,#2a1d47,var(--bg) 70%);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom))}
+main{max-width:460px;margin:0 auto}
+h1{font-size:1.5rem;margin:0 0 4px}
+p.sub{color:var(--mute);margin:0 0 18px;font-size:.9rem}
+#go{width:100%;padding:22px;border:0;border-radius:18px;font-size:1.25rem;font-weight:700;background:var(--spot);color:#2b1a00;cursor:pointer}
+#go.on{background:var(--bad);color:#fff}
+.meter{height:10px;border-radius:6px;background:var(--panel);margin:16px 0 6px;overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--ok),var(--spot),var(--bad))}
+#gl{font-size:.8rem;color:var(--mute);margin:0 0 14px}
+.card{background:var(--panel);border-radius:16px;padding:14px 16px;margin-bottom:12px}
+.card h2{font-size:1rem;margin:0 0 8px}
+label{display:flex;justify-content:space-between;font-size:.9rem;color:var(--mute)}
+input[type=range]{width:100%;accent-color:var(--spot);margin:6px 0 10px}
+.lat{display:flex;justify-content:space-between;align-items:baseline}
+.lat b{font-size:1.6rem}
+.warn{font-size:.85rem;color:var(--spot);margin:0 0 12px}
+.chk{display:flex;gap:10px;align-items:center;color:var(--ink);font-size:.95rem}
+small{color:var(--mute);display:block;margin-top:6px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Karaoke Live</h1>
+  <p class="sub">Solo voce. La musica resta su Spotify: avviala prima, poi premi il pulsante.</p>
+
+  <button id="go">Avvia microfono</button>
+  <div class="meter"><i id="lvl"></i></div>
+  <p id="gl">Gate: chiuso</p>
+
+  <div class="card lat"><span>Latenza stimata</span><b id="lat">—</b></div>
+  <p class="warn" id="warn"></p>
+
+  <div class="card">
+    <h2>Voce</h2>
+    <label>Volume voce <span id="vv">100%</span></label>
+    <input id="vol" type="range" min="0" max="200" value="100">
+    <label>Riverbero <span id="rv">10%</span></label>
+    <input id="rev" type="range" min="0" max="100" value="10">
+  </div>
+
+  <div class="card">
+    <h2>Anti-larsen</h2>
+    <label class="chk"><input type="checkbox" id="aec" checked> Cancellazione eco del telefono</label>
+    <small>Toglie dal microfono la musica e la voce che escono dal telefono. Più latenza: se ti disturba, spegnila.</small>
+    <label style="margin-top:10px">Gate microfono <span id="gv">8%</span></label>
+    <input id="gate" type="range" min="0" max="40" value="8">
+    <small>Il microfono si chiude quando non canti, così la cassa non rientra. Alza se senti fischi o musica nella voce, abbassa se taglia le parole.</small>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let ctx, g = {}, stream, micSrc, raf, wake, running = false, gateOpen = false, lastLoud = 0;
+
+function makeImpulse(c, sec = 1.2, decay = 3.5) {
+  const n = c.sampleRate * sec, buf = c.createBuffer(2, n, c.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, decay);
+  }
+  return buf;
+}
+
+function buildGraph() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 0 });
+  const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 150;
+  const an = ctx.createAnalyser(); an.fftSize = 256;
+  const gate = ctx.createGain(); gate.gain.value = 0;
+  const vol = ctx.createGain();
+  const conv = ctx.createConvolver(); conv.buffer = makeImpulse(ctx);
+  const wet = ctx.createGain();
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -6; limiter.ratio.value = 12; limiter.attack.value = 0.003;
+
+  hp.connect(an); hp.connect(gate); gate.connect(vol);
+  vol.connect(limiter);
+  vol.connect(conv); conv.connect(wet); wet.connect(limiter);
+  limiter.connect(ctx.destination);
+  g = { hp, an, gate, vol, wet };
+}
+
+async function openMic() {
+  stream?.getTracks().forEach(t => t.stop());
+  micSrc?.disconnect();
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: $('aec').checked, noiseSuppression: false, autoGainControl: false, latency: 0, channelCount: 1 }
+  });
+  micSrc = ctx.createMediaStreamSource(stream);
+  micSrc.connect(g.hp);
+}
+
+async function start() {
+  try {
+    if (!ctx) buildGraph();
+    await ctx.resume();
+    await openMic();
+  } catch (e) {
+    $('warn').textContent = 'Microfono non disponibile: ' + e.message + ' (serve HTTPS).';
+    return;
+  }
+  applyParams();
+  const total = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+  $('lat').textContent = total ? Math.round(total * 1000) + ' ms' : 'n/d';
+  $('warn').textContent = total > 0.08 ? 'Latenza alta: prova a spegnere la cancellazione eco o usa un cavo.' : '';
+  try { wake = await navigator.wakeLock?.request('screen'); } catch (_) {}
+
+  const buf = new Uint8Array(g.an.fftSize);
+  (function loop() {
+    g.an.getByteTimeDomainData(buf);
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    const level = peak / 128;
+    $('lvl').style.width = Math.min(100, level * 140) + '%';
+    const thr = $('gate').value / 100, now = performance.now();
+    if (level > thr) lastLoud = now;
+    const open = thr === 0 || now - lastLoud < 250;
+    if (open !== gateOpen) {
+      gateOpen = open;
+      g.gate.gain.setTargetAtTime(open ? 1 : 0, ctx.currentTime, open ? 0.01 : 0.06);
+      $('gl').textContent = 'Gate: ' + (open ? 'aperto' : 'chiuso');
+    }
+    raf = requestAnimationFrame(loop);
+  })();
+
+  running = true;
+  $('go').textContent = 'Ferma'; $('go').classList.add('on');
+}
+
+function stop() {
+  cancelAnimationFrame(raf);
+  stream?.getTracks().forEach(t => t.stop());
+  micSrc?.disconnect();
+  wake?.release?.();
+  running = false; gateOpen = false;
+  g.gate?.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+  $('lvl').style.width = '0'; $('gl').textContent = 'Gate: chiuso';
+  $('go').textContent = 'Avvia microfono'; $('go').classList.remove('on');
+}
+
+function applyParams() {
+  const v = $('vol').value, r = $('rev').value, gt = $('gate').value;
+  $('vv').textContent = v + '%'; $('rv').textContent = r + '%'; $('gv').textContent = gt + '%';
+  if (!ctx) return;
+  g.vol.gain.value = v / 100;
+  g.wet.gain.value = r / 100 * 1.5;
+}
+
+$('go').onclick = () => running ? stop() : start();
+['vol', 'rev', 'gate'].forEach(id => $(id).oninput = applyParams);
+$('aec').onchange = async () => { if (running) await openMic(); };
+applyParams();
+</script>
+</body>
+</html>
