@@ -7,21 +7,26 @@
 <style>
 :root{--bg:#14101f;--panel:#1f1830;--ink:#f3eefc;--mute:#9a8fb5;--spot:#ffb703;--ok:#5be3a4;--bad:#ff5d73}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(120% 60% at 50% 0,#2a1d47,var(--bg) 70%);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:max(20px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom))}
+body{margin:0;min-height:100vh;background:radial-gradient(120% 60% at 50% 0,#2a1d47,var(--bg) 70%);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom))}
 main{max-width:460px;margin:0 auto}
-h1{font-size:1.5rem;margin:0 0 4px}
-p.sub{color:var(--mute);margin:0 0 18px;font-size:.9rem}
-#go{width:100%;padding:22px;border:0;border-radius:18px;font-size:1.25rem;font-weight:700;background:var(--spot);color:#2b1a00;cursor:pointer}
+h1{font-size:1.4rem;margin:0 0 12px}
+.video{position:relative;aspect-ratio:16/9;background:#000;border-radius:14px;overflow:hidden;margin-bottom:10px}
+.video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.video p{position:absolute;inset:0;margin:0;display:grid;place-items:center;color:var(--mute);font-size:.9rem;text-align:center;padding:16px}
+.url{display:flex;gap:8px;margin-bottom:12px}
+.url input{flex:1;min-width:0;padding:12px;border-radius:12px;border:0;background:var(--panel);color:var(--ink);font-size:1rem}
+.url button,.url a{padding:12px 14px;border-radius:12px;border:0;background:#2c2244;color:var(--ink);font-size:.95rem;text-decoration:none;cursor:pointer;white-space:nowrap}
+#go{width:100%;padding:20px;border:0;border-radius:18px;font-size:1.2rem;font-weight:700;background:var(--spot);color:#2b1a00;cursor:pointer}
 #go.on{background:var(--bad);color:#fff}
-.meter{height:10px;border-radius:6px;background:var(--panel);margin:16px 0 6px;overflow:hidden}
+.meter{height:10px;border-radius:6px;background:var(--panel);margin:14px 0 6px;overflow:hidden}
 .meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--ok),var(--spot),var(--bad))}
-#gl{font-size:.8rem;color:var(--mute);margin:0 0 14px}
+#gl{font-size:.8rem;color:var(--mute);margin:0 0 12px}
 .card{background:var(--panel);border-radius:16px;padding:14px 16px;margin-bottom:12px}
 .card h2{font-size:1rem;margin:0 0 8px}
 label{display:flex;justify-content:space-between;font-size:.9rem;color:var(--mute)}
 input[type=range]{width:100%;accent-color:var(--spot);margin:6px 0 10px}
 .lat{display:flex;justify-content:space-between;align-items:baseline}
-.lat b{font-size:1.6rem}
+.lat b{font-size:1.5rem}
 .warn{font-size:.85rem;color:var(--spot);margin:0 0 12px}
 .chk{display:flex;gap:10px;align-items:center;color:var(--ink);font-size:.95rem}
 small{color:var(--mute);display:block;margin-top:6px}
@@ -30,9 +35,16 @@ small{color:var(--mute);display:block;margin-top:6px}
 <body>
 <main>
   <h1>Karaoke Live</h1>
-  <p class="sub">Solo voce. La musica resta su Spotify: avviala prima, poi premi il pulsante.</p>
 
-  <button id="go">Avvia microfono</button>
+  <div class="video" id="vbox"><p>Incolla il link di una base karaoke su YouTube</p></div>
+  <div class="url">
+    <input id="link" type="url" inputmode="url" placeholder="Link YouTube" autocomplete="off">
+    <button id="load">Carica</button>
+    <a href="https://www.youtube.com/results?search_query=karaoke" target="_blank" rel="noopener">Cerca</a>
+  </div>
+
+  <button id="go">1. Avvia microfono</button>
+  <small style="text-align:center;margin:6px 0 0">Poi premi play sul video (2).</small>
   <div class="meter"><i id="lvl"></i></div>
   <p id="gl">Gate: chiuso</p>
 
@@ -50,10 +62,10 @@ small{color:var(--mute);display:block;margin-top:6px}
   <div class="card">
     <h2>Anti-larsen</h2>
     <label class="chk"><input type="checkbox" id="aec" checked> Cancellazione eco del telefono</label>
-    <small>Toglie dal microfono la musica e la voce che escono dal telefono. Più latenza: se ti disturba, spegnila.</small>
+    <small>Toglie dal microfono la musica che esce dal telefono. Se il video si ferma o l'audio va male, prova a spegnerla.</small>
     <label style="margin-top:10px">Gate microfono <span id="gv">8%</span></label>
     <input id="gate" type="range" min="0" max="40" value="8">
-    <small>Il microfono si chiude quando non canti, così la cassa non rientra. Alza se senti fischi o musica nella voce, abbassa se taglia le parole.</small>
+    <small>Alza se senti fischi o musica nella voce, abbassa se taglia le parole.</small>
   </div>
 </main>
 
@@ -61,6 +73,36 @@ small{color:var(--mute);display:block;margin-top:6px}
 const $ = id => document.getElementById(id);
 let ctx, g = {}, stream, micSrc, raf, wake, running = false, gateOpen = false, lastLoud = 0;
 
+/* ---------- YouTube ---------- */
+function parseYT(s) {
+  s = s.trim();
+  let v = null, l = null;
+  try {
+    const u = new URL(s);
+    l = u.searchParams.get('list');
+    if (u.hostname.includes('youtu.be')) v = u.pathname.slice(1);
+    else if (u.searchParams.get('v')) v = u.searchParams.get('v');
+    else { const m = u.pathname.match(/\/(embed|shorts|live)\/([\w-]{6,})/); if (m) v = m[2]; }
+  } catch (_) { if (/^[\w-]{11}$/.test(s)) v = s; }
+  if (!v && !l) return null;
+  const q = 'playsinline=1&rel=0' + (l ? '&list=' + encodeURIComponent(l) : '');
+  return v ? `https://www.youtube.com/embed/${encodeURIComponent(v)}?${q}` : `https://www.youtube.com/embed/videoseries?${q}`;
+}
+function loadVideo() {
+  const src = parseYT($('link').value);
+  if (!src) { $('vbox').innerHTML = '<p>Link non valido</p>'; return; }
+  const f = document.createElement('iframe');
+  f.src = src;
+  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  f.allowFullscreen = true;
+  $('vbox').replaceChildren(f);
+  try { localStorage.setItem('kl_link', $('link').value); } catch (_) {}
+}
+$('load').onclick = loadVideo;
+$('link').onkeydown = e => { if (e.key === 'Enter') loadVideo(); };
+try { const s = localStorage.getItem('kl_link'); if (s) $('link').value = s; } catch (_) {}
+
+/* ---------- Audio ---------- */
 function makeImpulse(c, sec = 1.2, decay = 3.5) {
   const n = c.sampleRate * sec, buf = c.createBuffer(2, n, c.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
@@ -80,10 +122,8 @@ function buildGraph() {
   const wet = ctx.createGain();
   const limiter = ctx.createDynamicsCompressor();
   limiter.threshold.value = -6; limiter.ratio.value = 12; limiter.attack.value = 0.003;
-
   hp.connect(an); hp.connect(gate); gate.connect(vol);
-  vol.connect(limiter);
-  vol.connect(conv); conv.connect(wet); wet.connect(limiter);
+  vol.connect(limiter); vol.connect(conv); conv.connect(wet); wet.connect(limiter);
   limiter.connect(ctx.destination);
   g = { hp, an, gate, vol, wet };
 }
@@ -131,7 +171,7 @@ async function start() {
   })();
 
   running = true;
-  $('go').textContent = 'Ferma'; $('go').classList.add('on');
+  $('go').textContent = 'Ferma microfono'; $('go').classList.add('on');
 }
 
 function stop() {
@@ -142,7 +182,7 @@ function stop() {
   running = false; gateOpen = false;
   g.gate?.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
   $('lvl').style.width = '0'; $('gl').textContent = 'Gate: chiuso';
-  $('go').textContent = 'Avvia microfono'; $('go').classList.remove('on');
+  $('go').textContent = '1. Avvia microfono'; $('go').classList.remove('on');
 }
 
 function applyParams() {
